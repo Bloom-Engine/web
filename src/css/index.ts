@@ -32,6 +32,8 @@ html, address, blockquote, body, center, dialog, div, figure, figcaption, footer
 details, summary, article, aside, h1, h2, h3, h4, h5, h6, hgroup, nav, section, dir, dd, dl, dt, menu, ol, ul, li, fieldset, optgroup { display: block; }
 head, link, meta, script, style, title, template, base, noscript, datalist, param, area, map, track, [hidden], option { display: none; }
 html { color: canvastext; font-family: serif; font-size: 16px; line-height: normal; }
+[dir="rtl"] { direction: rtl; }
+[dir="ltr"] { direction: ltr; }
 body { margin: 8px; }
 h1 { font-size: 2em; margin: .67em 0; font-weight: bold; }
 h2 { font-size: 1.5em; margin: .83em 0; font-weight: bold; }

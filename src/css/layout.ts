@@ -25,13 +25,14 @@
 import type { Element, Node, Text } from "../dom/node.ts";
 import { Computed, INHERITED } from "./cascade.ts";
 import { faceFor, fallbackFor, type Face } from "./fonts.ts";
+import { hasRtl, levels, rtlNeutralVisual, visualOrder } from "./bidi.ts";
 import { emojiFace } from "./emoji.ts";
 import { length, split, type LengthContext } from "./values.ts";
 
 export interface Edges { t: number; r: number; b: number; l: number }
 const ZERO: Edges = { t: 0, r: 0, b: 0, l: 0 };
 
-export interface Fragment { text: string; x: number; y: number; w: number; style: Computed; face: Face; size: number; spacing: number }
+export interface Fragment { text: string; x: number; y: number; w: number; style: Computed; face: Face; size: number; spacing: number; /** bidi embedding level (bidi.ts); odd is right to left */ level?: number }
 
 export class Box {
   el: Element | null;
@@ -208,6 +209,8 @@ interface Piece {
   face?: Face;
   box: Box | null;      // the atomic box, or the inline element opened/closed
   w: number;
+  /** bidi embedding level, in a paragraph with right-to-left text (bidi.ts) */
+  level?: number;
 }
 
 function transform(t: string, s: Computed): string {
@@ -320,13 +323,49 @@ function pieces(container: Box, out: Piece[], prevSpace: { v: boolean }): void {
 interface LineItem { piece: Piece; x: number; w: number }
 
 /**
+ * A paragraph's pieces with bidi levels (bidi.ts): text split where the level changes, each
+ * other piece (an image, an inline element's edge) a neutral. A right-to-left piece without
+ * right-to-left letters is turned to visual order here; one with letters Bloom shapes.
+ */
+function withLevels(ps: Piece[], para: 0 | 1): Piece[] {
+  const chars: string[] = [];
+  // code points by for..of: Perry doesn't spread a string into push(...) or [...]
+  for (const p of ps) { if (p.kind === "text") { for (const ch of p.text) chars.push(ch); } else chars.push(" "); }
+  const lv = levels(chars, para);
+  const out: Piece[] = [];
+  let k = 0;
+  for (const p of ps) {
+    // pieces written out, not { ...p, level }: Perry drops a shorthand property after a spread
+    if (p.kind !== "text") { out.push({ kind: p.kind, text: p.text, style: p.style, face: p.face, box: p.box, w: p.w, level: p.kind === "break" ? para : (lv[k] as number) }); k++; continue; }
+    const cps: string[] = [];
+    for (const ch of p.text) cps.push(ch);
+    let i = 0;
+    while (i < cps.length) {
+      const level = lv[k + i] as number;
+      let j = i + 1;
+      while (j < cps.length && lv[k + j] === level) j++;
+      let text = cps.slice(i, j).join("");
+      const w = cps.length === j - i ? p.w : measure(text, p.style, p.face);
+      if (level % 2 === 1 && !hasRtl(text)) text = rtlNeutralVisual(text);
+      out.push({ kind: p.kind, text: text, style: p.style, face: p.face, box: p.box, w: w, level: level });
+      i = j;
+    }
+    k += cps.length;
+  }
+  return out;
+}
+
+/**
  * Lay out a block container's inline content in lines of width `avail` from (x, y). Returns the
  * height and the widest line. With `measureOnly`, nothing is placed.
  */
 function layoutInline(box: Box, x: number, y: number, avail: number, measureOnly: boolean): { h: number; maxLine: number; minWord: number } {
   const s = box.style;
-  const ps: Piece[] = [];
+  let ps: Piece[] = [];
   pieces(box, ps, { v: true });
+  const para: 0 | 1 = s.get("direction") === "rtl" ? 1 : 0;
+  const bidi = para === 1 || ps.some((p) => p.kind === "text" && hasRtl(p.text));
+  if (bidi) ps = withLevels(ps, para);
   const nowrap = (st: Computed): boolean => { const w = st.get("white-space"); return w === "nowrap" || w === "pre"; };
   const breakAll = s.get("overflow-wrap") === "anywhere" || s.get("overflow-wrap") === "break-word" || s.get("word-break") === "break-all";
   // atomic sizes
@@ -419,13 +458,20 @@ function layoutInline(box: Box, x: number, y: number, avail: number, measureOnly
       }
     }
     const lineH = ascent + descent;
+    if (!measureOnly && bidi && l.length > 0) {
+      // rule L2: the line's pieces in visual order, placed again from its start
+      const vis = visualOrder(l.map((it) => it.piece.level ?? para)).map((i) => l[i] as LineItem);
+      let acc = para === 0 ? (l[0] as LineItem).x : 0;
+      for (const it of vis) { it.x = acc; acc += it.w; }
+      l.splice(0, l.length, ...vis);
+    }
     if (!measureOnly) {
       let width = 0;
       for (const it of l) width = Math.max(width, it.x + it.w);
       const free = avail - width;
       let shift = 0;
       if (align === "center" || align === "-webkit-center") shift = free / 2;
-      else if (align === "right" || align === "end") shift = free;
+      else if (align === "right" || (align === "end" && para === 0) || ((align === "start" || align === "") && para === 1)) shift = free;
       else if (align === "justify" && li !== lastLine) shift = 0;
       const baseline = cy + ascent;
       // inline elements open across the line: their rects
@@ -433,11 +479,13 @@ function layoutInline(box: Box, x: number, y: number, avail: number, measureOnly
       for (const it of l) {
         const p = it.piece;
         const px = x + shift + it.x;
-        if (p.kind === "open" && p.box !== null) open.set(p.box, px);
-        else if (p.kind === "close" && p.box !== null) {
+        if (p.kind === "open" && p.box !== null && !(bidi && open.has(p.box))) open.set(p.box, px);
+        else if ((p.kind === "close" || p.kind === "open") && p.box !== null) {
+          // right-to-left text can put an element's close before its open: the rect spans both
+          if (bidi && p.kind === "close" && !open.has(p.box)) { open.set(p.box, px + it.w); continue; }
           const start = open.get(p.box) ?? x + shift;
           open.delete(p.box);
-          addInlineRect(p.box, start, px + it.w, baseline);
+          addInlineRect(p.box, Math.min(start, px), Math.max(start, px + it.w), baseline);
         } else if (p.kind === "text") {
           if (p.text === " " && it === l[l.length - 1]) continue;
           const f = fontOf(p.style);
@@ -445,10 +493,13 @@ function layoutInline(box: Box, x: number, y: number, avail: number, measureOnly
           const y = baseline - p.style.fontSize;   // Bloom draws the baseline at y + size
           // runs of the same style and face on a line are one fragment: fewer draws, and spacing the font's own
           const prev = box.fragments[box.fragments.length - 1];
-          if (prev !== undefined && prev.style === p.style && prev.face === face && Math.abs(prev.y - y) < 0.01 && Math.abs(prev.x + prev.w - px) < 0.5) {
+          // (with bidi only left-to-right runs: Bloom shapes each right-to-left piece on its own)
+          const level = p.level ?? para;
+          if (prev !== undefined && prev.style === p.style && prev.face === face && Math.abs(prev.y - y) < 0.01 && Math.abs(prev.x + prev.w - px) < 0.5 &&
+            level % 2 === 0 && (prev.level ?? para) % 2 === 0) {
             prev.text += p.text;
             prev.w += it.w;
-          } else box.fragments.push({ text: p.text, x: px, y, w: it.w, style: p.style, face, size: f.size, spacing: f.spacing });
+          } else box.fragments.push({ text: p.text, x: px, y, w: it.w, style: p.style, face, size: f.size, spacing: f.spacing, level });
         } else if (p.kind === "atomic" && p.box !== null) {
           const b = p.box;
           if (b.outOfFlow) { b.staticX = px; b.staticY = cy; continue; }
@@ -650,6 +701,14 @@ export function layoutBox(b: Box, cbW: number, cbH: number, x: number, y: number
     else contentH = layoutFlow(b, cx, cy, cw, contentCbH);
   }
   b.contentH = contentH;
+  // direction: rtl puts block, flex and grid children from the right: the left-to-right layout,
+  // mirrored in the content box (inline content is ordered by the bidi pass instead)
+  if (s.get("direction") === "rtl" && b.kind !== "replaced") {
+    const d = b.display;
+    if (d === "flex" || d === "grid" || !b.children.some((c) => !c.outOfFlow && c.isInlineLevel)) {
+      for (const c of b.children) if (!c.outOfFlow) shiftBox(c, 2 * cx + cw - c.w - 2 * c.x, 0);
+    }
+  }
   // A scroll container scrolls as far as its children reach: a grid or flex container of a fixed
   // height reports that height as its content, though an item may be taller.
   const oy = s.get("overflow-y");

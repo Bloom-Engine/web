@@ -20,7 +20,7 @@
   },
   "files": ["src/", "README.md", "LICENSE"],
   "scripts": {
-    "test": "node --no-warnings tests/dom.test.ts",
+    "test": "node --no-warnings tests/dom.test.ts && node --no-warnings tests/bidi.test.ts",
     "test:perry": "mkdir -p .build && perry compile tests/dom.test.ts -o .build/dom-test && .build/dom-test",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
