@@ -107,6 +107,9 @@ function sfMono(): Candidate[] {
 const SYSTEM: Record<string, Candidate[][]> = {
   monospace: [
     sfMono(),
+    // iOS/tvOS: SF Mono, not Menlo, whose accented letters (Ü, ä, é...) are composites placed by
+    // matching points, which the rasterizer can't do: they came out as other glyphs
+    [{ file: IOS + "Core/SFUIMono.ttf", weight: 400, italic: false }, { file: IOS + "Core/SFUIMonoItalic.ttf", weight: 400, italic: true }],
     [{ file: IOS + "CoreUI/Menlo.ttc", weight: 400, italic: false }],
     [{ file: IOS + "Core/CourierNew.ttf", weight: 400, italic: false }, { file: IOS + "Core/CourierNewBold.ttf", weight: 700, italic: false }, { file: IOS + "Core/CourierNewItalic.ttf", weight: 400, italic: true }],
     [{ file: "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", weight: 400, italic: false }, { file: "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf", weight: 700, italic: false }],

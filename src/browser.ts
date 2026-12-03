@@ -249,7 +249,9 @@ const LANGUAGES: string[] = (() => {
   return langs.length > 0 ? langs : ["en-US"];
 })();
 
-g["navigator"] = {
+// A data property, redefined: the runtime (like Node 21+) may already define a
+// getter-only navigator, which a plain assignment can't replace.
+Object.defineProperty(g, "navigator", { configurable: true, enumerable: true, writable: true, value: {
   userAgent: "Mozilla/5.0 (Bloom; Perry) AppleWebKit/537.36 (KHTML, like Gecko)", appName: "Netscape", appVersion: "5.0",
   vendor: "Bloom", platform: process.platform === "darwin" ? (MOBILE ? "iPhone" : "MacIntel") : process.platform,
   language: LANGUAGES[0],
@@ -262,7 +264,7 @@ g["navigator"] = {
   clipboard: { writeText: (): Promise<void> => Promise.resolve(), readText: (): Promise<string> => Promise.resolve("") },
   storage: { persist: (): Promise<boolean> => Promise.resolve(true), estimate: (): Promise<{ usage: number; quota: number }> => Promise.resolve({ usage: 0, quota: 1e9 }) },
   mediaDevices: undefined, serviceWorker: undefined, xr: undefined, gpu: undefined,
-};
+} });
 define("devicePixelRatio", () => pixelRatio());
 define("innerWidth", () => cssSize().width);
 define("innerHeight", () => cssSize().height);
